@@ -35,7 +35,7 @@ def snapshot(raw: bytes, output_dir: Path) -> dict:
     output_dir.mkdir(parents=True, exist_ok=True)
     csv_path = output_dir / "all_references.csv"
     with csv_path.open("w", encoding="utf-8", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=FIELDS)
+        writer = csv.DictWriter(file, fieldnames=FIELDS, lineterminator="\n")
         writer.writeheader()
         writer.writerows({key: "" if item.get(key) is None else item[key] for key in FIELDS}
                          for item in data)

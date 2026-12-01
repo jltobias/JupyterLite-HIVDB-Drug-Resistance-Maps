@@ -78,7 +78,8 @@ def main() -> None:
     folder = ROOT / "content/data/meta_analysis"
     out = folder / "paper_doi_links.csv"
     with out.open("w", encoding="utf-8", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=["pmid", "doi", "doi_url", "pubmed_url"])
+        writer = csv.DictWriter(file, fieldnames=["pmid", "doi", "doi_url", "pubmed_url"],
+                                lineterminator="\n")
         writer.writeheader()
         writer.writerows(records)
     manifest = {

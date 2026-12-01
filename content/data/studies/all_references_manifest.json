@@ -3,6 +3,6 @@
   "retrieved_utc": "2026-11-20T14:14:58.410582+00:00",
   "reference_count": 4708,
   "source_json_sha256": "92c676e24f8f7cf72490e05067359afa3bf8ae041317675dfd9ef514b0b52103",
-  "csv_sha256": "563635c9fade609fe3e1681af332ce2b06b380385f8eaf5b05450b3d565101b9",
+  "csv_sha256": "1207aa854c43222e82c14b063532e3e08f1be96f8e60481547c02cda67b11dbe",
   "note": "Reference records include HIVDB and GenBank BLAST links; not every indexed publication is a drug-resistance study. The public homepage may show a lagged total."
 }
