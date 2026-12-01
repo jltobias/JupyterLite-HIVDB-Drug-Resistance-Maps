@@ -1,0 +1,14 @@
+{
+  "source_url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi",
+  "retrieved_utc": "2026-12-01T16:57:08.826072+00:00",
+  "pmid_count": 490,
+  "doi_count": 481,
+  "response_sha256": [
+    "792a8178c2fd52c74a8c9a190ddfdf26b5085f9084e89adffd50297ef30dbb5c",
+    "bf40bd1e1ff47a94a8fee719425c7f3ade8934fd3ccce5321aab246097974995",
+    "0f8aa17f47530cdd3aa0d2fc99c5f4d84ef6ba8e7e00d07e35a12bb689a550ad",
+    "09005736fe72955d1107b25bee1a0ae927d8e03b97c7702c18aed579e0c3ff6c"
+  ],
+  "csv_sha256": "570e565de5656d2c2b30dd28f4e088fc2da10ae15edafedbdef4016a1e19ee92",
+  "note": "DOIs are from NCBI PubMed metadata; missing DOIs retain PubMed or source-record links in the notebook."
+}

@@ -6,7 +6,8 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "content"))
 from study_matrix import (UNKNOWN, build_domains, country_matrix, country_membership,
-                          load_snapshot, country_summary)
+                          load_snapshot, country_summary, load_all_references,
+                          publication_exploration_matrix, _primary_outcome_with_score)
 from study_query import country_code
 
 
@@ -56,3 +57,42 @@ def test_real_snapshot_conserves_query_and_publication_counts():
     # CALIBRATE trial sites include Dominican Republic, but its selected LEN
     # isolates are US samples. Do not assign those query isolates to all sites.
     assert set(e.loc[e.source.eq("Live LEN query") & e.ref_id.eq("3448"),"iso3"]) == {"USA"}
+
+
+def test_full_reference_matrix_preserves_records_and_separates_title_cues():
+    refs, manifest = load_all_references(ROOT / "content/data/studies")
+    _, evidence, _, annotations, _ = load_snapshot(ROOT / "content/data/studies")
+    matrix = publication_exploration_matrix(refs, evidence, annotations)
+    assert len(matrix) == manifest["reference_count"] == refs.RefID.nunique()
+    assert matrix["Record ID"].is_unique
+    assert matrix["Publication Title"].ne("").all()
+    # A title alone never establishes a primary endpoint or drug exposure.
+    title_only = refs.loc[refs.Title.str.contains("dolutegravir", case=False)
+                          & refs.HIVDB_RefID.eq("")]
+    assert not title_only.empty
+    row = matrix.loc[matrix["Record ID"].eq(title_only.iloc[0].RefID)].iloc[0]
+    assert row["Primary Outcome Score"] < 1.0
+    assert row["Primary Outcome"].endswith("*")
+    assert row["Drug Exposure"] == "NR/unclear"
+    assert "DTG" in row["Drug mention cue (title; unverified)"]
+    assert matrix["Primary Outcome Score"].between(0.0, 1.0).all()
+    assert matrix["Primary Outcome Score Justification"].str.len().gt(0).all()
+    assert (matrix["Primary Outcome"].str.endswith("*") ==
+            matrix["Primary Outcome Score"].ne(1.0)).all()
+    # Retain, and visibly flag, an implausible source year rather than silently fixing it.
+    anomaly = matrix.loc[matrix["Record ID"].eq("A3076")].iloc[0]
+    assert anomaly["Year Data Collection Start"] == 1905
+    assert "Check unusual source year: 1905" in anomaly["Collection year bound / note"]
+
+
+def test_primary_outcome_scores_distinguish_checked_and_title_only_evidence():
+    assert _primary_outcome_with_score("Virological suppression", "Prevalence of mutations") == (
+        "Virological suppression", 1.0, "Source-checked annotation names the primary outcome.")
+    explicit = _primary_outcome_with_score("", "Prevalence of resistance in a cohort")
+    mention = _primary_outcome_with_score("", "HIV drug resistance mutation analysis")
+    mixed = _primary_outcome_with_score("", "Prevalence of resistance mutations")
+    unknown = _primary_outcome_with_score("", "HIV molecular epidemiology in Botswana")
+    assert (explicit[0], explicit[1]) == ("Prevalence*", 0.75)
+    assert (mention[0], mention[1]) == ("Mutation*", 0.55)
+    assert (mixed[0], mixed[1]) == ("Prevalence*", 0.5)
+    assert (unknown[0], unknown[1]) == ("NR/unclear*", 0.0)

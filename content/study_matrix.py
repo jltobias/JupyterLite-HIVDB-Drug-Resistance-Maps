@@ -35,6 +35,186 @@ DOMAINS = {
     "study_design": "8. Study / sampling design",
 }
 UNKNOWN = "Not reported in selected sources"
+EXPLORATION_UNKNOWN = "NR/unclear"
+
+
+def load_all_references(folder: str | Path = "data/studies") -> tuple[pd.DataFrame, dict]:
+    """Load the complete HIVDB reference-search snapshot, checking its hash."""
+    folder = Path(folder)
+    manifest = json.loads((folder / "all_references_manifest.json").read_text(encoding="utf-8"))
+    csv_bytes = (folder / "all_references.csv").read_bytes()
+    if hashlib.sha256(csv_bytes).hexdigest() != manifest["csv_sha256"]:
+        raise ValueError("Full reference snapshot hash mismatch")
+    refs = pd.read_csv(folder / "all_references.csv", dtype=str, keep_default_na=False)
+    if len(refs) != manifest["reference_count"] or refs.RefID.duplicated().any():
+        raise ValueError("Full reference snapshot count or unique IDs changed")
+    return refs, manifest
+
+
+_TITLE_CUES = {
+    "Age cue (title; unverified)": {
+        "Children / adolescents": r"\b(child\w*|pa?ediatric\w*|adolescen\w*|infant\w*|youth\w*)\b",
+        "Adults": r"\badults?\b",
+    },
+    "Treatment cue (title; unverified)": {
+        "ART naive": r"\b(?:antiretroviral|ART|treatment|drug)[ -](?:na[iï]ve|untreated)\b|\b(?:treatment|ART)[ -]naive\b",
+        "ART experienced": r"\b(?:antiretroviral|ART|treatment)[ -](?:experienced|treated)\b|\bheavily treated\b",
+    },
+    "Outcome topic cue (title; unverified)": {
+        "Mutation": r"\bmutations?\b", "Prevalence": r"\bprevalence\b",
+        "Susceptibility": r"\bsusceptibil\w*\b",
+    },
+    "Clinical cue (title; unverified)": {
+        "Suppressed": r"\bsuppress\w*\b", "Viremic": r"\bvira?emi\w*\b",
+        "Treatment failure": r"\b(?:treatment|virologic\w*|therapy)\s+fail\w*\b|\bfailing\b",
+    },
+    "Design cue (title; unverified)": {
+        "Cross-sectional": r"\bcross[ -]sectional\b", "Longitudinal": r"\blongitudinal\b",
+        "Cohort": r"\bcohort\b", "Randomized trial": r"\brandomi[sz]ed\b",
+    },
+}
+_DRUG_NAMES = {
+    "NVP": "nevirapine", "TDF": "tenofovir disoproxil", "D4T": "stavudine",
+    "DTG": "dolutegravir", "LEN": "lenacapavir", "AZT": "zidovudine",
+    "3TC": "lamivudine", "FTC": "emtricitabine", "EFV": "efavirenz",
+    "RAL": "raltegravir", "CAB": "cabotegravir", "RPV": "rilpivirine",
+    "DOR": "doravirine", "TAF": "tenofovir alafenamide",
+}
+
+
+def _joined(values) -> str:
+    return " | ".join(sorted({str(value).strip() for value in values if str(value).strip()}))
+
+
+def _title_cues(title: str) -> dict[str, str]:
+    result = {}
+    for column, rules in _TITLE_CUES.items():
+        result[column] = _joined(label for label, pattern in rules.items()
+                                 if re.search(pattern, title, flags=re.IGNORECASE))
+    result["Drug mention cue (title; unverified)"] = _joined(
+        code for code, name in _DRUG_NAMES.items()
+        if re.search(rf"\b(?:{re.escape(code)}|{re.escape(name)})\b", title, re.IGNORECASE))
+    return result
+
+
+_PRIMARY_TITLE_RULES = [
+    ("Prevalence", r"\bprevalence\b", r"\bprevalence\s+(?:of|among|in)\b"),
+    ("Susceptibility", r"\bsusceptibil\w*\b", r"\b(?:phenotypic\s+)?susceptibil\w*\s+(?:of|to)\b"),
+    ("Virological suppression", r"\b(?:virologic\w*|viral)\s+suppress\w*\b|\bresuppress\w*\b", None),
+    ("Treatment failure", r"\b(?:virologic\w*|treatment|therapy)\s+fail\w*\b", None),
+    ("Incidence", r"\bincidence\b", r"\bincidence\s+of\b"),
+    ("Mutation", r"\bmutations?\b", None),
+]
+
+
+def _primary_outcome_with_score(checked_outcome: str, title: str) -> tuple[str, float, str]:
+    """Give a reproducible, subjective confidence estimate for the listed label.
+
+    The scores are screening heuristics, not calibrated statistical
+    probabilities. Only a source-checked primary-outcome annotation gets 1.0.
+    """
+    if checked_outcome:
+        return checked_outcome, 1.0, "Source-checked annotation names the primary outcome."
+    matches = [(label, bool(strong and re.search(strong, title, re.I)))
+               for label, pattern, strong in _PRIMARY_TITLE_RULES
+               if re.search(pattern, title, re.I)]
+    if not matches:
+        return "NR/unclear*", 0.0, "No primary-outcome evidence or matching title cue."
+    label, strong = matches[0]
+    if len(matches) > 1:
+        return f"{label}*", 0.5, "Multiple title outcome cues; proposed focus is unverified."
+    if strong:
+        return f"{label}*", 0.75, "Title explicitly names this outcome; primacy is unverified."
+    return f"{label}*", 0.55, "Title mentions this outcome; primacy is unverified."
+
+
+def publication_exploration_matrix(references: pd.DataFrame, evidence: pd.DataFrame,
+                                   annotations: pd.DataFrame) -> pd.DataFrame:
+    """One row per full-index reference, with supported facts and separate cues.
+
+    Selected isolate metadata are joined only by the current HIVDB RefID.
+    A title mention never becomes a confirmed exposure, outcome or design.
+    Exact collection years from separate countries or samples are a range of
+    observed source years, not a longitudinal design classification.
+    """
+    by_evidence = {key: group for key, group in evidence.groupby("ref_id", sort=False)}
+    by_annotation = {key: group for key, group in annotations.groupby("ref_id", sort=False)}
+    records = []
+    for ref in references.itertuples(index=False):
+        key = str(ref.HIVDB_RefID)
+        ev = by_evidence.get(key)
+        ann = by_annotation.get(key)
+        tags = {tag.strip().casefold() for tag in ref.Annotation.split(";") if tag.strip()}
+        def checked(domain):
+            if ann is None:
+                return ""
+            return _joined(ann.loc[ann.domain.eq(domain), "value"])
+        countries = _joined(ev.country if ev is not None else [])
+        exact_years = sorted({int(y) for y in (ev.collection_year_exact if ev is not None else [])
+                              if re.fullmatch(r"\d{4}", y)})
+        bounds = _joined(ev.loc[ev.collection_year_status.eq("Upper bound only"),
+                                "collection_year_raw"] if ev is not None else [])
+        unusual_years = [year for year in exact_years if year < 1950 or year > 2030]
+        year_note = _joined([bounds] +
+                            [f"Check unusual source year: {year}" for year in unusual_years])
+        drugs = set()
+        if ev is not None:
+            for value in ev.drug_exposure:
+                drugs.update(part.strip() for part in value.split(",")
+                             if part.strip() not in {"", "None", "Unknown"})
+        genes = set(ev.gene) if ev is not None else set()
+        genes.update(re.findall(r"\b(?:PR|RT|IN|CA)\b", ref.ByGeneHIVDB))
+        if not genes:
+            genes.update(re.findall(r"\d+(PR|RT|IN|CA)\b", ref.ByGene))
+        age = checked("age_group") or ("Children" if "children" in tags else "")
+        status = checked("art_status") or ("ART naive" if "art-naive" in tags else "")
+        design = checked("study_design")
+        if not design:
+            design = _joined(label for tag, label in [
+                ("clinical trial", "Clinical trial"), ("case report", "Case report"),
+                ("in vitro selection", "In vitro selection")]
+                if tag in tags)
+        source_family = ("HIVDB + GenBank BLAST" if ref.HIVDB_RefID and ref.Blasthit_RefID
+                         else "HIVDB" if ref.HIVDB_RefID else "GenBank BLAST")
+        primary_outcome, primary_score, primary_justification = _primary_outcome_with_score(
+            checked("primary_outcome"), ref.Title)
+        record = {
+            "Record ID": ref.RefID,
+            "Publication Title": ref.Title,
+            "First Author / Year": ref.AuthorYr,
+            "Evidence Family": source_family,
+            "Age Group": age or EXPLORATION_UNKNOWN,
+            "Treatment Status": status or EXPLORATION_UNKNOWN,
+            "Geography": countries or EXPLORATION_UNKNOWN,
+            "Primary Outcome": primary_outcome,
+            "Primary Outcome Score": primary_score,
+            "Primary Outcome Score Justification": primary_justification,
+            "Drug Exposure": _joined(drugs) or EXPLORATION_UNKNOWN,
+            "Clinical Outcome": checked("clinical_outcome") or EXPLORATION_UNKNOWN,
+            "Year Data Collection Start": exact_years[0] if exact_years else None,
+            "Year Data Collection End": exact_years[-1] if exact_years else None,
+            "Resistance Outcome": checked("resistance_outcome") or EXPLORATION_UNKNOWN,
+            "Study / Sampling Design": design or EXPLORATION_UNKNOWN,
+            "Gene / Target": _joined(genes) or EXPLORATION_UNKNOWN,
+            "Subtype / CRF": EXPLORATION_UNKNOWN,
+            "Population Notes": EXPLORATION_UNKNOWN,
+            "Collection year bound / note": year_note,
+            "HIVDB RefID": ref.HIVDB_RefID,
+            "GenBank BLAST RefID": ref.Blasthit_RefID,
+            "PMID": ref.PMID,
+            "HIVDB annotation (source)": ref.Annotation,
+            "Additional annotation (source)": ref.Additional_Anno,
+            "Indexed reference URL": (
+                f"https://ref.hivdb.org/hiv/refs/{ref.Blasthit_RefID}"
+                if ref.Blasthit_RefID else
+                f"https://hivdb.stanford.edu/cgi-bin/Reference.cgi?SelectedRefs={ref.HIVDB_RefID}"),
+        }
+        record.update(_title_cues(ref.Title))
+        records.append(record)
+    matrix = pd.DataFrame.from_records(records)
+    if len(matrix) != references.RefID.nunique() or matrix["Record ID"].duplicated().any():
+        raise ValueError("Publication exploration matrix lost or duplicated references")
+    return matrix
 
 
 def load_snapshot(folder: str | Path = "data/studies") -> tuple:
