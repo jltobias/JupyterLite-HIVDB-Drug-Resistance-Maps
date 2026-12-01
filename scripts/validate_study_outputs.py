@@ -22,7 +22,8 @@ from bs4 import BeautifulSoup
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "content"))
-from study_matrix import load_snapshot, build_domains, country_matrix, country_summary
+from study_matrix import (load_snapshot, load_all_references, load_abstract_cues,
+                          build_domains, country_matrix, country_summary)
 from meta_analysis_tools import load_meta_inputs, pool
 
 
@@ -31,7 +32,9 @@ def main() -> None:
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     c,e,s,a,m = load_snapshot(ROOT / "content/data/studies")
-    facts = build_domains(c,e,a)
+    refs,_ = load_all_references(ROOT / "content/data/studies")
+    abstract_cues,_ = load_abstract_cues(ROOT / "content/data/studies")
+    facts = build_domains(c,e,a,refs,abstract_cues)
     expected_matrix = country_matrix(facts)
     out = ROOT / "content/outputs"
     long = pd.read_csv(out / "study_matrix/domain_evidence_long.csv", dtype=str, keep_default_na=False)

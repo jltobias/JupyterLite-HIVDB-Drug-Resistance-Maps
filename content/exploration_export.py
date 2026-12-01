@@ -5,12 +5,14 @@ study_matrix.publication_exploration_matrix from the shipped, dated snapshots.
 """
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import pandas as pd
 
 
-def export_exploration_excel(table: pd.DataFrame, path: str | Path, manifest: dict) -> Path:
+def export_exploration_excel(table: pd.DataFrame, path: str | Path, manifest: dict,
+                             abstract_manifest: dict | None = None) -> Path:
     """Write a filterable, downloadable Excel workbook with explicit caveats."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -36,14 +38,30 @@ def export_exploration_excel(table: pd.DataFrame, path: str | Path, manifest: di
         "Record ID": 14, "Publication Title": 72, "First Author / Year": 25,
         "Evidence Family": 25, "Age Group": 22, "Treatment Status": 21,
         "Geography": 34, "Primary Outcome": 29, "Primary Outcome Score": 22,
-        "Primary Outcome Score Justification": 56, "Drug Exposure": 38,
-        "Clinical Outcome": 34, "Year Data Collection Start": 20,
-        "Year Data Collection End": 20, "Resistance Outcome": 37,
+        "Primary Outcome Score Justification": 56, "Drug Exposure": 65,
+        "Drug Exposure Evidence": 38, "Treatment Line Cue (unverified)": 34,
+        "Drug mention cue (abstract; unverified)": 38,
+        "Regimen cue (abstract; unverified)": 55,
+        "Treatment line cue (abstract; unverified)": 38,
+        "Abstract availability": 22, "Abstract outcome cues (unverified)": 42,
+        "Abstract objective cues (unverified)": 42, "PubMed abstract URL": 52,
+        "Abstract SHA256": 66,
+        "Clinical Outcome": 44, "Clinical Outcome Evidence": 34,
+        "Clinical cues (abstract; unverified)": 40,
+        "Clinical objective cues (abstract; unverified)": 40,
+        "Year Data Collection Start": 20,
+        "Year Data Collection End": 20, "Resistance Outcome": 44,
+        "Resistance Outcome Evidence": 34,
+        "Resistance cues (abstract; unverified)": 42,
+        "Resistance objective cues (abstract; unverified)": 42,
         "Study / Sampling Design": 34, "Gene / Target": 19, "Subtype / CRF": 20,
         "Population Notes": 27, "Collection year bound / note": 24,
         "HIVDB RefID": 16, "GenBank BLAST RefID": 21, "PMID": 16,
         "HIVDB annotation (source)": 37, "Additional annotation (source)": 26,
         "Indexed reference URL": 55,
+        "Resistance cue (title; unverified)": 42,
+        "Regimen cue (title; unverified)": 55,
+        "Treatment line cue (title; unverified)": 38,
     }
     for index, name in enumerate(table.columns, 1):
         sheet.column_dimensions[get_column_letter(index)].width = widths.get(name, 29)
@@ -55,12 +73,13 @@ def export_exploration_excel(table: pd.DataFrame, path: str | Path, manifest: di
     score_column = table.columns.get_loc("Primary Outcome Score") + 1
     for row in sheet.iter_rows(min_row=2, min_col=score_column, max_col=score_column):
         row[0].number_format = "0.00"
-    url_col = table.columns.get_loc("Indexed reference URL") + 1
-    for row in range(2, len(table)+2):
-        cell = sheet.cell(row, url_col)
-        if cell.value:
-            cell.hyperlink = cell.value
-            cell.font = Font(name="Aptos", size=10, color="0563C1", underline="single")
+    for url_name in ["Indexed reference URL", "PubMed abstract URL"]:
+        url_col = table.columns.get_loc(url_name) + 1
+        for row in range(2, len(table)+2):
+            cell = sheet.cell(row, url_col)
+            if cell.value:
+                cell.hyperlink = cell.value
+                cell.font = Font(name="Aptos", size=10, color="0563C1", underline="single")
     notes = book.create_sheet("Methods & coverage")
     notes.sheet_view.showGridLines = False
     notes.column_dimensions["A"].width = 32
@@ -74,12 +93,19 @@ def export_exploration_excel(table: pd.DataFrame, path: str | Path, manifest: di
         ("Record unit", "One indexed reference/publication record; not one cohort or independent study."),
         ("Missing values", "NR/unclear means the selected indexed metadata and source-checked annotations do not establish the field."),
         ("Source evidence", "Geography, exact sampling years and drug exposure use the repository's selected GenoRx/DTG/LEN metadata, linked by HIVDB RefID. Other fields use explicit HIVDB annotations or source-checked publication annotations."),
-        ("Drug exposure", "Gene-specific drug lists do not establish overall ART status. 'None' is not promoted to ART naive or a confirmed no-exposure statement."),
-        ("Primary outcome", "A source-checked publication annotation establishes a certain primary outcome. Otherwise, the label is inferred from title wording or remains NR/unclear; uncertain labels end in *."),
-        ("Primary outcome score", "Subjective screening confidence, not a statistically calibrated probability: 1.00 for source-checked; 0.75 for an explicit single title phrase; 0.55 for a single mention; 0.50 for multiple title cues; 0.00 with no defensible cue."),
+        ("Drug exposure", "Only D4T, NVP, TDF, DTG and LEN appear in Drug Exposure. A + joins selected drugs listed together in one source record or explicitly combined in a title/abstract. Semicolons separate distinct regimens or unlinked mentions. [selected component(s)] means other drugs in that source combination are omitted by this five-drug view. Text-only cues end in *."),
+        ("Treatment line", "First line and Second line are shown only as starred title/abstract cues unless linked to an explicit text regimen. The source metadata do not establish a regimen's treatment line. Do not infer line from drug identity."),
+        ("Primary outcome", "Only Mutation, Susceptibility and Prevalence are proposed. A checked primary endpoint outside these types stays NR/unclear*. Title and abstract cues are screening evidence, not verified primary endpoints."),
+        ("Primary outcome score", "Uncalibrated screening confidence from 0.00 to 1.00. Title and abstract objective agreement scores 0.90; title and abstract agreement 0.80; a unique abstract objective cue 0.70; a single abstract cue 0.50. Title-only and conflicting cues receive lower scores. Only a source-checked primary outcome in the three types scores 1.00. All lower scores carry *."),
+        ("Clinical outcomes", "Source-checked annotations are retained. Otherwise Suppressed, Viremic, Treatment failure, Non-Suppression and Unsuppressed are listed when title or abstract wording matches; these candidate labels end in * and are not clinical results."),
+        ("Resistance outcomes", "Source-checked annotations are retained. Otherwise title/abstract cues for Transmitted DRM prevalence, Emergent R263K and Fold-change susceptibility are listed with *; they do not establish an observed resistance effect."),
+        ("Abstract evidence", "Derived from PubMed EFetch for numeric PMIDs. Full abstract text is not redistributed; the workbook shows cue labels, availability, a PubMed link and a text hash. Records without a valid PMID or available abstract are flagged."),
         ("Sampling year", "Start/end are min/max exact years among selected source records; a range alone does not imply longitudinal design. Upper bounds are displayed separately."),
         ("Title cue columns", "Cues are automated matches for screening only. They are not confirmed study classifications or meta-analysis eligibility."),
     ]
+    if abstract_manifest:
+        rows.insert(4, ("Abstract snapshot retrieved UTC", abstract_manifest["retrieved_utc"]))
+        rows.insert(5, ("Abstract coverage", f"{abstract_manifest['abstract_count']:,} abstracts available among {abstract_manifest['pmid_count']:,} numeric PubMed IDs."))
     for row in rows:
         notes.append(row)
     for cell in notes[1]:
@@ -88,6 +114,7 @@ def export_exploration_excel(table: pd.DataFrame, path: str | Path, manifest: di
         row[0].font = Font(name="Aptos", size=10, bold=True, color="17365D")
         row[1].font = Font(name="Aptos", size=10, color="233044")
         row[1].alignment = Alignment(vertical="top", wrap_text=True)
-        notes.row_dimensions[row[0].row].height = 30 if row[0].row >= 5 else 22
+        lines = max(1, math.ceil(len(str(row[1].value or "")) / 95))
+        notes.row_dimensions[row[0].row].height = max(24, 15 * lines + 8)
     book.save(path)
     return path
